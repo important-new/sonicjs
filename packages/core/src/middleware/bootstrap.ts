@@ -15,6 +15,7 @@ type Bindings = {
 
 // Track if bootstrap has been run in this worker instance
 let bootstrapComplete = false;
+let bootstrapPromise: Promise<void> | null = null;
 
 /**
  * Verify security-critical environment configuration at startup.
@@ -99,6 +100,19 @@ export function bootstrapMiddleware(config: SonicJSConfig = {}) {
       return next();
     }
 
+    // Read-only collection reads only read already-synced D1 tables.
+    // Skipping bootstrap here avoids cold-isolate latency on the public
+    // read path; sync still runs on the first write/admin request.
+    if (
+      (c.req.method === "GET" || c.req.method === "HEAD") &&
+      (path === "/api/collections" || path.startsWith("/api/collections/"))
+    ) {
+      verifySecurityConfig(c.env as Bindings);
+      return next();
+    }
+
+    if (!bootstrapPromise) {
+      bootstrapPromise = (async () => {
     try {
       console.log("[Bootstrap] Starting system initialization...");
 
@@ -145,6 +159,9 @@ export function bootstrapMiddleware(config: SonicJSConfig = {}) {
       console.error("[Bootstrap] Error during system initialization:", error);
       // Don't prevent the app from starting, but log the error
     }
+      })();
+    }
+    await bootstrapPromise;
 
     // 4. Verify security configuration (outside try/catch so critical
     // errors in production propagate and prevent insecure deployments)
@@ -159,4 +176,5 @@ export function bootstrapMiddleware(config: SonicJSConfig = {}) {
  */
 export function resetBootstrap() {
   bootstrapComplete = false;
+  bootstrapPromise = null;
 }
